@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multilingual Learning Platform</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--board:#163d3a;--chalk:#f3f7f2;--ink:#14221f;--paper:#fff;--gold:#f2b134}
+body{margin:0;font:16px/1.6 "Noto Sans",sans-serif;background:var(--board);color:var(--chalk)}
+main{max-width:760px;margin:auto;padding:24px 16px}
+section{background:var(--paper);color:var(--ink);border-radius:10px;padding:18px;margin:16px 0}
+textarea,select,input,button{font:inherit}
+textarea{width:100%;box-sizing:border-box;min-height:80px}
+button{background:var(--gold);color:var(--ink);border:0;border-radius:6px;padding:8px 14px;margin:4px 4px 4px 0;cursor:pointer}
+button:disabled{opacity:.6}
+#face{width:90px;height:90px;border-radius:50%;background:var(--gold);position:relative}
+#face:before,#face:after{content:"";position:absolute;top:28px;width:12px;height:12px;border-radius:50%;background:var(--ink)}
+#face:before{left:22px}#face:after{right:22px}
+#mouth{position:absolute;left:30px;top:58px;width:30px;height:5px;border-radius:50%;background:var(--ink)}
+.talking #mouth{animation:talk .3s infinite alternate}
+@keyframes talk{to{height:18px}}
+#scene{height:340px;background:var(--ink);border-radius:8px;cursor:pointer}
+.opt{display:block;background:#e7eeea}.right{background:#9fdc9f}.wrong{background:#f4a7a0}
+</style>
+</head>
+<body>
+<main>
+<h1>Learn any topic in your language</h1>
+<section>
+  <form id="form">
+    <textarea name="topic" id="topic" placeholder="Type a topic, e.g. How does photosynthesis work?"></textarea>
+    <button type="button" id="mic">Speak topic</button>
+    <p><label>Or upload a topic page <input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"></label></p>
+    <label>Language <select name="language" id="language">
+      {% for l in languages %}<option>{{ l }}</option>{% endfor %}
+    </select></label>
+    <label>Level <select name="level"><option>Beginner</option><option>Intermediate</option><option>Exam prep</option></select></label>
+    <button id="go">Teach me</button>
+  </form>
+  <p id="status" role="status"></p>
+</section>
+
+<div id="lesson" hidden>
+  <section>
+    <div id="face"><div id="mouth"></div></div>
+    <h2 id="title"></h2>
+    <p id="explanation"></p>
+    <button id="play">Read aloud</button><button id="stop">Stop</button>
+  </section>
+  <section>
+    <h2>Ask a doubt</h2>
+    <form id="askForm"><textarea id="question" maxlength="500" required></textarea><button id="askBtn">Ask</button></form>
+    <p id="answer" role="status"></p>
+  </section>
+  <section>
+    <h2>3D concept map</h2>
+    <div id="scene"></div>
+    <p id="detail">Click a sphere to learn about it.</p>
+    <div id="chips"></div>
+  </section>
+  <section><h2>Quick quiz</h2><div id="quiz"></div><p id="score"></p></section>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const VOICES = {English:"en-IN",Tamil:"ta-IN",Hindi:"hi-IN",Telugu:"te-IN",Malayalam:"ml-IN",Kannada:"kn-IN",French:"fr-FR",Spanish:"es-ES"};
+let lessonText = "", voiceLang = "en-IN", spheres = [], group, renderer, camera;
+
+function el(tag, text, parent, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text; if (cls) e.className = cls;
+  parent.appendChild(e); return e;
+}
+
+function speak(text) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = voiceLang;
+  const voice = speechSynthesis.getVoices().find(v => v.lang.startsWith(voiceLang.slice(0,2)));
+  if (voice) u.voice = voice;
+  u.onstart = () => $("face").classList.add("talking");
+  u.onend = u.onerror = () => $("face").classList.remove("talking");
+  speechSynthesis.speak(u);
+}
+$("play").onclick = () => speak(lessonText);
+$("stop").onclick = () => { speechSynthesis.cancel(); $("face").classList.remove("talking"); };
+
+function label(text) {
+  const c = document.createElement("canvas"); c.width = 512; c.height = 96;
+  const g = c.getContext("2d");
+  g.font = "40px 'Noto Sans', sans-serif"; g.fillStyle = "#fff"; g.textAlign = "center";
+  g.fillText(text, 256, 60, 500);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c)}));
+  s.material.depthTest = false; s.scale.set(3.2, .6, 1);
+  return s;
+}
+
+function initScene() {
+  const box = $("scene"), scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(50, box.clientWidth / 340, .1, 100);
+  camera.position.set(0, 3, 10); camera.lookAt(0, 0, 0);
+  renderer = new THREE.WebGLRenderer({antialias: true, alpha: true});
+  renderer.setSize(box.clientWidth, 340); box.appendChild(renderer.domElement);
+  group = new THREE.Group(); scene.add(group);
+  renderer.domElement.onclick = e => {
+    const r = e.target.getBoundingClientRect(), ray = new THREE.Raycaster();
+    ray.setFromCamera({x: (e.clientX - r.left) / r.width * 2 - 1, y: 1 - (e.clientY - r.top) / r.height * 2}, camera);
+    const hit = ray.intersectObjects(spheres)[0];
+    if (hit) show(hit.object.userData);
+  };
+  (function spin() { requestAnimationFrame(spin); group.rotation.y += .003; renderer.render(scene, camera); })();
+}
+
+function show(c) { $("detail").textContent = c.name + ": " + c.detail; }
+
+function ball(size, color, pos) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(size, 32, 32), new THREE.MeshNormalMaterial());
+  if (color) m.material = new THREE.MeshBasicMaterial({color});
+  m.position.copy(pos); group.add(m); return m;
+}
+
+function draw3d(title, concepts) {
+  if (!group) initScene();
+  group.clear(); spheres = [];
+  const center = new THREE.Vector3();
+  ball(.8, 0xf2b134, center);
+  const t = label(title); t.position.y = 1.3; group.add(t);
+  concepts.forEach((c, i) => {
+    const a = i / concepts.length * Math.PI * 2;
+    const p = new THREE.Vector3(Math.cos(a) * 3.8, i % 2 ? .8 : -.8, Math.sin(a) * 3.8);
+    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([center, p]), new THREE.LineBasicMaterial({color: 0x88aaa0})));
+    const s = ball(.45, null, p); s.userData = c; spheres.push(s);
+    const l = label(c.name); l.position.copy(p); l.position.y += .8; group.add(l);
+  });
+}
+
+function drawQuiz(quiz) {
+  $("quiz").textContent = ""; $("score").textContent = "";
+  let done = 0, score = 0;
+  quiz.forEach(q => {
+    const box = el("div", "", $("quiz"));
+    el("h3", q.question, box);
+    const buttons = q.options.map((o, i) => {
+      const b = el("button", o, box, "opt");
+      b.onclick = () => {
+        buttons.forEach(x => x.disabled = true);
+        buttons[q.answer].classList.add("right");
+        if (i === q.answer) score++; else b.classList.add("wrong");
+        el("p", q.why, box);
+        if (++done === quiz.length) $("score").textContent = `Score: ${score} / ${quiz.length}`;
+      };
+      return b;
+    });
+  });
+}
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!Recognition) $("mic").hidden = true;
+$("mic").onclick = () => {
+  const r = new Recognition();
+  r.lang = VOICES[$("language").value];
+  r.onresult = e => $("topic").value = e.results[0][0].transcript;
+  r.onerror = () => $("status").textContent = "Could not hear you. Allow the microphone and try again.";
+  r.onstart = () => $("status").textContent = "Listening...";
+  r.onend = () => { if ($("status").textContent === "Listening...") $("status").textContent = ""; };
+  r.start();
+};
+
+let lessonLang = "English";
+$("askForm").onsubmit = async e => {
+  e.preventDefault();
+  $("askBtn").disabled = true; $("answer").textContent = "Thinking...";
+  try {
+    const body = new URLSearchParams({question: $("question").value, lesson: lessonText, language: lessonLang});
+    const res = await fetch("/ask", {method: "POST", body});
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error);
+    $("answer").textContent = d.answer;
+    speak(d.answer);
+  } catch (err) {
+    $("answer").textContent = err.message;
+  } finally {
+    $("askBtn").disabled = false;
+  }
+};
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  $("go").disabled = true; $("status").textContent = "Preparing your lesson...";
+  const lang = $("language").value;
+  try {
+    const res = await fetch("/learn", {method: "POST", body: new FormData(e.target)});
+    if (res.status === 413) throw new Error("The file is larger than 10 MB.");
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error);
+    speechSynthesis.cancel(); voiceLang = VOICES[lang];
+    lessonText = d.explanation; lessonLang = lang;
+    $("question").value = ""; $("answer").textContent = "";
+    $("title").textContent = d.title; $("explanation").textContent = d.explanation;
+    $("lesson").hidden = false; $("status").textContent = "";
+    $("detail").textContent = "Click a sphere to learn about it.";
+    $("chips").textContent = "";
+    d.concepts.forEach(c => el("button", c.name, $("chips")).onclick = () => show(c));
+    drawQuiz(d.quiz);
+    draw3d(d.title, d.concepts);
+  } catch (err) {
+    $("status").textContent = err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
